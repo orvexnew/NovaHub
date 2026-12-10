@@ -1,0 +1,950 @@
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+
+local Players = game:GetService("Players")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+
+-- ==========================================
+-- JANELA PRINCIPAL (RAYFIELD GEN2)
+-- ==========================================
+local Window = Rayfield:CreateWindow({
+    name = "Hub Teste • Delta",
+    subtitle = "Mobile & PC",
+    sidebarLayout = true,
+    theme = "default"
+})
+
+local TabFarm = Window:CreateTab({ name = "Farm" })
+local TabVisual = Window:CreateTab({ name = "Visual" })
+local TabTeleporte = Window:CreateTab({ name = "Teleporte" })
+local TabOficina = Window:CreateTab({ name = "Oficina" })
+local TabMercado = Window:CreateTab({ name = "Mercado" })
+
+-- ==========================================
+-- FUNÇÕES AUXILIARES GERAIS
+-- ==========================================
+local function getHRP()
+    local char = LocalPlayer.Character
+    return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function teleportarPara(cf)
+    local hrp = getHRP()
+    if hrp and cf then
+        hrp.CFrame = cf
+        return true
+    end
+    return false
+end
+
+local function getCFrameObjeto(obj)
+    if not obj then return nil end
+    if obj:IsA("BasePart") then return obj.CFrame end
+    if obj:IsA("Model") then
+        if obj.PrimaryPart then return obj.PrimaryPart.CFrame end
+        local part = obj:FindFirstChildWhichIsA("BasePart", true)
+        if part then return part.CFrame end
+    end
+    local part = obj:FindFirstChildWhichIsA("BasePart", true)
+    return part and part.CFrame or nil
+end
+
+local function ativarPrompt(prompt)
+    if not prompt or not prompt:IsA("ProximityPrompt") then return end
+    if typeof(fireproximityprompt) == "function" then
+        fireproximityprompt(prompt)
+    else
+        prompt:InputHoldBegin()
+        task.wait(prompt.HoldDuration > 0 and prompt.HoldDuration + 0.05 or 0.05)
+        prompt:InputHoldEnd()
+    end
+end
+
+-- Verifica saldo no leaderstats
+local function getDinheiroJogador()
+    local ls = LocalPlayer:FindFirstChild("leaderstats")
+    if not ls then return 0 end
+    for _, v in ipairs(ls:GetChildren()) do
+        if v:IsA("IntValue") or v:IsA("NumberValue") then
+            local n = v.Name:lower()
+            if n:find("dinheiro") or n:find("money") or n:find("cash") or n:find("saldo") or n:find("grana") then
+                return v.Value
+            end
+        end
+    end
+    local firstNum = ls:FindFirstChildWhichIsA("IntValue") or ls:FindFirstChildWhichIsA("NumberValue")
+    return firstNum and firstNum.Value or 0
+end
+
+local function verificarItemNoInventario(nomeItem)
+    local alvo = nomeItem:lower()
+    local bp = LocalPlayer:FindFirstChild("Backpack")
+    if bp then
+        for _, item in ipairs(bp:GetChildren()) do
+            if item.Name:lower():find(alvo) then return item end
+        end
+    end
+    local char = LocalPlayer.Character
+    if char then
+        for _, item in ipairs(char:GetChildren()) do
+            if item:IsA("Tool") and item.Name:lower():find(alvo) then return item end
+        end
+    end
+    return nil
+end
+
+-- Coordenada do Mercado Negro
+local CF_MERCADO_NEGRO = CFrame.new(1990.77, 46.3094, -1893.45, 0.97456, -3.79781e-08, -0.224126, 2.67682e-08, 1, -5.30543e-08, 0.224126, 4.57051e-08, 0.97456)
+
+local function comprarNoMercado(itemNome, custo)
+    local saldo = getDinheiroJogador()
+    if saldo < custo then
+        Window:Notify({
+            title = "Saldo Insuficiente",
+            content = string.format("Você tem R$ %d, mas %s custa R$ %d.", saldo, itemNome, custo),
+            duration = 4
+        })
+        return false
+    end
+
+    local hrp = getHRP()
+    if not hrp then return false end
+
+    local posOriginal = hrp.CFrame
+    hrp.CFrame = CF_MERCADO_NEGRO
+    task.wait(0.35)
+
+    local ok = pcall(function()
+        local Event = ReplicatedStorage.Crimes.Remotes.Shop
+        Event:InvokeServer("Buy", itemNome, "MercadoNegro")
+    end)
+
+    task.wait(0.25)
+    if getHRP() then
+        getHRP().CFrame = posOriginal
+    end
+
+    if ok then
+        Window:Notify({
+            title = "Compra Realizada",
+            content = itemNome .. " comprado e você voltou ao local anterior!",
+            duration = 3
+        })
+    end
+    return ok
+end
+
+-- ==========================================
+-- 1. CATEGORIA: FARM
+-- ==========================================
+TabFarm:CreateSection({ name = "Automação" })
+
+-- Função 1: Clique Instantâneo
+local cliqueInstantaneoAtivo = false
+local connPromptHold = nil
+
+TabFarm:CreateToggle({
+    name = "Clique Instantâneo",
+    description = "Remove o tempo de segurar nos ProximityPrompts.",
+    value = false,
+    callback = function(state)
+        cliqueInstantaneoAtivo = state
+        if state then
+            for _, obj in ipairs(Workspace:GetDescendants()) do
+                if obj:IsA("ProximityPrompt") then
+                    obj.HoldDuration = 0
+                end
+            end
+            connPromptHold = ProximityPromptService.PromptButtonHoldBegan:Connect(function(prompt)
+                if cliqueInstantaneoAtivo then
+                    prompt.HoldDuration = 0
+                    ativarPrompt(prompt)
+                end
+            end)
+        else
+            if connPromptHold then
+                connPromptHold:Disconnect()
+                connPromptHold = nil
+            end
+        end
+    end
+})
+
+-- Função 2: Auto Lockpick
+local autoLockpickAtivo = false
+local ultimoDisparoLockpick = 0
+
+local function buscarInterfaceLockpick()
+    local playerGui = LocalPlayer:FindFirstChild("PlayerGui")
+    if not playerGui then return nil, nil end
+    local frameLockpick = playerGui:FindFirstChild("Lockpick", true)
+    if not frameLockpick or not frameLockpick.Parent then return nil, nil end
+
+    local pontaAgulha, botaoDestravar = nil, nil
+    for _, obj in ipairs(frameLockpick:GetDescendants()) do
+        if obj:IsA("Frame") and obj.Size == UDim2.fromOffset(16, 16) then
+            pontaAgulha = obj
+        elseif obj:IsA("TextButton") and obj.Text == "DESTRAVAR" then
+            botaoDestravar = obj
+        end
+    end
+    return pontaAgulha, botaoDestravar
+end
+
+TabFarm:CreateToggle({
+    name = "Auto Lockpick",
+    description = "Destrava automaticamente quando a agulha entra na zona laranja.",
+    value = false,
+    callback = function(state)
+        autoLockpickAtivo = state
+        if getgenv().AutoLockpickConn then
+            getgenv().AutoLockpickConn:Disconnect()
+            getgenv().AutoLockpickConn = nil
+        end
+        if state then
+            getgenv().AutoLockpickConn = RunService.RenderStepped:Connect(function()
+                if not autoLockpickAtivo or os.clock() - ultimoDisparoLockpick < 0.36 then return end
+                local pontaAgulha, botaoDestravar = buscarInterfaceLockpick()
+                if not pontaAgulha or not botaoDestravar then return end
+
+                local cor = pontaAgulha.BackgroundColor3
+                if cor.R < 0.99 or cor.G < 0.99 or cor.B < 0.99 then
+                    ultimoDisparoLockpick = os.clock()
+                    if typeof(firesignal) == "function" then
+                        firesignal(botaoDestravar.MouseButton1Click)
+                    else
+                        VirtualInputManager:SendKeyEvent(true, Enum.KeyCode.Space, false, game)
+                        task.delay(0.02, function()
+                            VirtualInputManager:SendKeyEvent(false, Enum.KeyCode.Space, false, game)
+                        end)
+                    end
+                end
+            end)
+        end
+    end
+})
+
+-- Função 3: Auto Caixa (ATM) - Corrigido com teleporte e verificação
+local autoCaixaAtivo = false
+
+TabFarm:CreateToggle({
+    name = "Auto Caixa (ATM)",
+    description = "Compra bomba, teleporta no ATM, explode, espera 15s e coleta o dinheiro.",
+    value = false,
+    callback = function(state)
+        autoCaixaAtivo = state
+        if not state then return end
+
+        task.spawn(function()
+            while autoCaixaAtivo do
+                local hrp = getHRP()
+                if not hrp then task.wait(1) continue end
+
+                -- 1. Garante que tem a Bomba
+                local bomba = verificarItemNoInventario("Bomba")
+                if not bomba then
+                    Window:Notify({ title = "Auto Caixa", content = "Comprando Bomba no Mercado Negro...", duration = 2 })
+                    local comprou = comprarNoMercado("Bomba", 3500)
+                    if not comprou then
+                        autoCaixaAtivo = false
+                        break
+                    end
+                    task.wait(0.4)
+                    bomba = verificarItemNoInventario("Bomba")
+                end
+
+                if not bomba then
+                    Window:Notify({ title = "Auto Caixa", content = "Bomba não encontrada após compra.", duration = 3 })
+                    autoCaixaAtivo = false
+                    break
+                end
+
+                -- 2. Busca o ATM mais próximo com prompt disponível
+                local pastaATMs = Workspace:FindFirstChild("Crimes") and Workspace.Crimes:FindFirstChild("ATMs")
+                local atmAlvo, promptAlvo, menorDist = nil, nil, math.huge
+
+                if pastaATMs then
+                    for _, atm in ipairs(pastaATMs:GetChildren()) do
+                        local prompt = atm:FindFirstChild("CrimeATM", true)
+                        if prompt and prompt:IsA("ProximityPrompt") and prompt.Enabled then
+                            local cf = getCFrameObjeto(prompt.Parent) or getCFrameObjeto(atm)
+                            if cf then
+                            local dist = (hrp.Position - cf.Position).Magnitude
+if dist < menorDist then
+menorDist = dist
+atmAlvo = cf
+promptAlvo = prompt
+end
+end
+end
+end
+end
+if not atmAlvo or not promptAlvo then
+Window:Notify({ title = "Auto Caixa", content = "Nenhum ATM disponível no momento. Aguardando...", duration = 3 })
+task.wait(4)
+continue
+end
+-- 3. Teleporta até o ATM e equipa/planta a bomba
+hrp.CFrame = atmAlvo * CFrame.new(0, 0, 2.5)
+task.wait(0.45)
+local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+if hum and bomba.Parent == LocalPlayer.Backpack then
+hum:EquipTool(bomba)
+task.wait(0.2)
+end
+promptAlvo.HoldDuration = 0
+ativarPrompt(promptAlvo)
+Window:Notify({ title = "Auto Caixa", content = "Bomba plantada! Aguardando 15 segundos...", duration = 4 })
+-- 4. Espera 15 segundos
+for i = 1, 15 do
+if not autoCaixaAtivo then break end
+task.wait(1)
+end
+if not autoCaixaAtivo then break end
+-- 5. Coleta todo dinheiro em workspace.DinheiroNoChao
+local pastaDinheiro = Workspace:FindFirstChild("DinheiroNoChao")
+if pastaDinheiro then
+for _, item in ipairs(pastaDinheiro:GetChildren()) do
+if not autoCaixaAtivo then break end
+local pDinheiro = item:FindFirstChildWhichIsA("ProximityPrompt", true)
+local cfDinheiro = getCFrameObjeto(item)
+if cfDinheiro and pDinheiro then
+getHRP().CFrame = cfDinheiro + Vector3.new(0, 2, 0)
+task.wait(0.25)
+pDinheiro.HoldDuration = 0
+ativarPrompt(pDinheiro)
+task.wait(0.2)
+end
+end
+end
+task.wait(1.5)
+end
+end)
+end
+})
+-- Função 4: Auto Moto (Placeholder conforme pedido)
+TabFarm:CreateButton({
+name = "Auto Moto (Em breve)",
+description = "Reservado para implementação futura.",
+callback = function()
+Window:Notify({ title = "Auto Moto", content = "Função ainda não implementada.", duration = 2 })
+end
+})
+-- Função 5: Auto Tirar Peças + Iniciar
+local autoPecasAtivo = false
+TabFarm:CreateToggle({
+name = "Auto Tirar Peças + Iniciar",
+description = "Inicia o desmanche na moto mais próxima e remove as 5 peças.",
+value = false,
+callback = function(state)
+autoPecasAtivo = state
+if not state then return end
+task.spawn(function()
+while autoPecasAtivo do
+local hrp = getHRP()
+local pastaMotos = Workspace:FindFirstChild("MotosDaCidade")
+if hrp and pastaMotos then
+local motoMaisPerto, menorDist = nil, math.huge
+for _, moto in ipairs(pastaMotos:GetChildren()) do
+local ds = moto:FindFirstChild("DriveSeat")
+if ds then
+local d = (hrp.Position - ds.Position).Magnitude
+if d < menorDist then
+menorDist = d
+motoMaisPerto = moto
+end
+end
+end
+if motoMaisPerto and motoMaisPerto:FindFirstChild("DriveSeat") then
+local ds = motoMaisPerto.DriveSeat
+hrp.CFrame = ds.CFrame * CFrame.new(0, 2, 2)
+task.wait(0.3)
+-- Inicia o desmanche
+local crimeDesmanche = ds:FindFirstChild("CrimeDesmanche")
+local promptIniciar = crimeDesmanche and crimeDesmanche:FindFirstChildWhichIsA("ProximityPrompt")
+if promptIniciar and promptIniciar.Enabled then
+promptIniciar.HoldDuration = 0
+ativarPrompt(promptIniciar)
+task.wait(0.6)
+end
+-- Tira as 5 peças
+for i = 1, 5 do
+if not autoPecasAtivo then break end
+local crimeEtapa = ds:FindFirstChild("CrimeEtapa")
+local promptEtapa = crimeEtapa and crimeEtapa:FindFirstChildWhichIsA("ProximityPrompt")
+if promptEtapa then
+promptEtapa.HoldDuration = 0
+ativarPrompt(promptEtapa)
+end
+task.wait(0.55)
+end
+end
+end
+task.wait(1)
+end
+end)
+end
+})
+-- ==========================================
+-- 2. CATEGORIA: VISUAL (ESP)
+-- ==========================================
+TabVisual:CreateSection({ name = "ESP" })
+local function criarESP(adornee, tagName, texto, cor)
+if not adornee then return end
+if not adornee:FindFirstChild(tagName .. "_HL") then
+local hl = Instance.new("Highlight")
+hl.Name = tagName .. "_HL"
+hl.Adornee = adornee
+hl.FillColor = cor
+hl.OutlineColor = Color3.fromRGB(255, 255, 255)
+hl.FillTransparency = 0.5
+hl.OutlineTransparency = 0
+hl.Parent = adornee
+end
+if not adornee:FindFirstChild(tagName .. "_BB") then
+local bb = Instance.new("BillboardGui")
+bb.Name = tagName .. "_BB"
+bb.Adornee = adornee
+bb.Size = UDim2.new(0, 140, 0, 30)
+bb.StudsOffset = Vector3.new(0, 3, 0)
+bb.AlwaysOnTop = true
+bb.Parent = adornee
+local lbl = Instance.new("TextLabel")
+lbl.Size = UDim2.fromScale(1, 1)
+lbl.BackgroundTransparency = 1
+lbl.Text = texto
+lbl.TextColor3 = cor
+lbl.TextStrokeTransparency = 0
+lbl.Font = Enum.Font.GothamBold
+lbl.TextSize = 13
+lbl.Parent = bb
+end
+end
+local function limparESP(raiz, tagName)
+if not raiz then return end
+for _, obj in ipairs(raiz:GetDescendants()) do
+if obj.Name == tagName .. "_HL" or obj.Name == tagName .. "_BB" then
+obj:Destroy()
+end
+end
+end
+-- ESP Polícia
+local espPoliciaAtivo = false
+TabVisual:CreateToggle({
+name = "ESP Polícia",
+description = "Destaca jogadores no time Polícia.",
+value = false,
+callback = function(state)
+espPoliciaAtivo = state
+if not state then
+for _, p in ipairs(Players:GetPlayers()) do
+if p.Character then limparESP(p.Character, "ESP_Policia") end
+end
+return
+end
+task.spawn(function()
+while espPoliciaAtivo do
+for _, p in ipairs(Players:GetPlayers()) do
+if p ~= LocalPlayer and p.Character then
+if p.Team and p.Team.Name == "Polícia" then
+criarESP(p.Character, "ESP_Policia", "🚓 " .. p.Name, Color3.fromRGB(40, 120, 255))
+else
+limparESP(p.Character, "ESP_Policia")
+end
+end
+end
+task.wait(1)
+end
+end)
+end
+})
+-- ESP Caixa (ATM)
+local espAtmAtivo = false
+TabVisual:CreateToggle({
+name = "ESP Caixa (ATM)",
+description = "Mostra todos os caixas em workspace.Crimes.ATMs.",
+value = false,
+callback = function(state)
+espAtmAtivo = state
+local pasta = Workspace:FindFirstChild("Crimes") and Workspace.Crimes:FindFirstChild("ATMs")
+if not state then
+limparESP(pasta, "ESP_ATM")
+return
+end
+task.spawn(function()
+while espAtmAtivo do
+if pasta then
+for _, atm in ipairs(pasta:GetChildren()) do
+criarESP(atm, "ESP_ATM", "🏧 " .. atm.Name, Color3.fromRGB(45, 220, 90))
+end
+end
+task.wait(1.5)
+end
+end)
+end
+})
+-- ESP Moto
+local espMotoAtivo = false
+TabVisual:CreateToggle({
+name = "ESP Moto",
+description = "Mostra todas as motos em workspace.MotosDaCidade.",
+value = false,
+callback = function(state)
+espMotoAtivo = state
+local pasta = Workspace:FindFirstChild("MotosDaCidade")
+if not state then
+limparESP(pasta, "ESP_Moto")
+return
+end
+task.spawn(function()
+while espMotoAtivo do
+if pasta then
+for _, moto in ipairs(pasta:GetChildren()) do
+criarESP(moto, "ESP_Moto", "🏍️ " .. moto.Name, Color3.fromRGB(255, 170, 30))
+end
+end
+task.wait(1.5)
+end
+end)
+end
+})
+-- ==========================================
+-- 3. CATEGORIA: TELEPORTE
+-- ==========================================
+TabTeleporte:CreateSection({ name = "Locais Fixos" })
+TabTeleporte:CreateButton({
+name = "Motoka Loko",
+callback = function()
+teleportarPara(CFrame.new(1991.4, 46.2441, -1891.77, -0.204811, -3.87989e-08, 0.978802, -7.65633e-09, 1, 3.80371e-08, -0.978802, 2.96395e-10, -0.204811))
+end
+})
+TabTeleporte:CreateButton({
+name = "Oficina",
+callback = function()
+teleportarPara(CFrame.new(548.243, 23.0624, 513.44, 0.602882, -1.18196e-08, 0.79783, -1.7867e-09, 1, 1.61648e-08, -0.79783, -1.11709e-08, 0.602882))
+end
+})
+TabTeleporte:CreateButton({
+name = "Desmanche",
+callback = function()
+teleportarPara(CFrame.new(2009.74, 56.5176, -121.005, 0.167922, 8.0375e-08, -0.9858, -3.04475e-08, 1, 7.63463e-08, 0.9858, 1.71949e-08, 0.167922))
+end
+})
+-- Teleporte Caixa (ATM) - Mais perto ao mais longe
+TabTeleporte:CreateSection({ name = "Teleporte Caixa (ATM)" })
+local mapaATMs = {}
+local atmSelecionado = nil
+local function listarATMsOrdenados()
+mapaATMs = {}
+local opcoes = {}
+local hrp = getHRP()
+local pasta = Workspace:FindFirstChild("Crimes") and Workspace.Crimes:FindFirstChild("ATMs")
+if not pasta then return { "Nenhum ATM encontrado" } end
+local listaTemp = {}
+for _, atm in ipairs(pasta:GetChildren()) do
+local cf = getCFrameObjeto(atm)
+if cf then
+local dist = hrp and math.floor((hrp.Position - cf.Position).Magnitude) or 0
+table.insert(listaTemp, { nome = atm.Name, cf = cf, dist = dist })
+end
+end
+table.sort(listaTemp, function(a, b) return a.dist < b.dist end)
+for _, item in ipairs(listaTemp) do
+local label = string.format("%s (%dm)", item.nome, item.dist)
+mapaATMs[label] = item.cf
+table.insert(opcoes, label)
+end
+if #opcoes == 0 then return { "Nenhum ATM encontrado" } end
+atmSelecionado = opcoes[1]
+return opcoes
+end
+local dropdownATM = TabTeleporte:CreateDropdown({
+name = "Caixas (Mais perto -> Mais longe)",
+options = listarATMsOrdenados(),
+callback = function(val)
+atmSelecionado = val
+end
+})
+local grupoATM = TabTeleporte:CreateGroup()
+grupoATM:CreateButton({
+name = "Teleportar ATM",
+callback = function()
+local cf = atmSelecionado and mapaATMs[atmSelecionado]
+if cf then
+teleportarPara(cf * CFrame.new(0, 0, 3))
+else
+Window:Notify({ title = "Teleporte ATM", content = "Atualize a lista e selecione um caixa.", duration = 2 })
+end
+end
+})
+grupoATM:CreateButton({
+name = "Atualizar Lista",
+callback = function()
+local novaLista = listarATMsOrdenados()
+dropdownATM:Refresh(novaLista)
+if novaLista[1] then dropdownATM:Set(novaLista[1]) end
+end
+})
+-- Teleporte Moto - Mais perto ao mais longe
+TabTeleporte:CreateSection({ name = "Teleporte Moto" })
+local mapaMotos = {}
+local motoSelecionada = nil
+local function listarMotosOrdenadas()
+mapaMotos = {}
+local opcoes = {}
+local hrp = getHRP()
+local pasta = Workspace:FindFirstChild("MotosDaCidade")
+if not pasta then return { "Nenhuma moto encontrada" } end
+local listaTemp = {}
+for _, moto in ipairs(pasta:GetChildren()) do
+local cf = getCFrameObjeto(moto)
+if cf then
+local dist = hrp and math.floor((hrp.Position - cf.Position).Magnitude) or 0
+table.insert(listaTemp, { nome = moto.Name, cf = cf, dist = dist })
+end
+end
+table.sort(listaTemp, function(a, b) return a.dist < b.dist end)
+for _, item in ipairs(listaTemp) do
+local label = string.format("%s (%dm)", item.nome, item.dist)
+mapaMotos[label] = item.cf
+table.insert(opcoes, label)
+end
+if #opcoes == 0 then return { "Nenhuma moto encontrada" } end
+motoSelecionada = opcoes[1]
+return opcoes
+end
+local dropdownMoto = TabTeleporte:CreateDropdown({
+name = "Motos (Mais perto -> Mais longe)",
+options = listarMotosOrdenadas(),
+callback = function(val)
+motoSelecionada = val
+end
+})
+local grupoMoto = TabTeleporte:CreateGroup()
+grupoMoto:CreateButton({
+name = "Teleportar Moto",
+callback = function()
+local cf = motoSelecionada and mapaMotos[motoSelecionada]
+if cf then
+teleportarPara(cf + Vector3.new(0, 3, 0))
+else
+Window:Notify({ title = "Teleporte Moto", content = "Atualize a lista e selecione uma moto.", duration = 2 })
+end
+end
+})
+grupoMoto:CreateButton({
+name = "Atualizar Lista",
+callback = function()
+local novaLista = listarMotosOrdenadas()
+dropdownMoto:Refresh(novaLista)
+if novaLista[1] then dropdownMoto:Set(novaLista[1]) end
+end
+})
+-- ==========================================
+-- 4. CATEGORIA: OFICINA
+-- ==========================================
+TabOficina:CreateSection({ name = "Proteção e Motor" })
+-- Anti RagDoll (Anti Queda)
+TabOficina:CreateButton({
+name = "Anti RagDoll (Anti Queda)",
+description = "Desativa o sistema de quedas da moto em ReplicatedStorage.Moto.Config.",
+callback = function()
+local ok, err = pcall(function()
+local Moto = ReplicatedStorage:WaitForChild("Moto")
+local Config = require(Moto:WaitForChild("Config"))
+Config.Queda.Ativa = false
+Config.Queda.VelocidadeMinima = 999999
+Config.Queda.PerdaDeVelocidade = 999999
+Config.Queda.TomboGraus = 180
+Config.Queda.TempoNoChao = 0
+Config.Queda.Impulso = 0
+Config.Queda.GarupaCaiJunto = false
+Config.Queda.SemSubirDepois = 0
+end)
+if ok then
+Window:Notify({ title = "Oficina", content = "Anti RagDoll (Anti Queda) aplicado!", duration = 3 })
+else
+Window:Notify({ title = "Erro", content = tostring(err), duration = 4 })
+end
+end
+})
+-- Anti-Superaquecimento limpo (sem hookmetamethod)
+local function matarEngineOverheat(raiz)
+if not raiz then return end
+for _, obj in ipairs(raiz:GetDescendants()) do
+if obj:IsA("LocalScript") and obj.Name == "EngineOverheat" then
+if obj:FindFirstChild("Blown") then obj.Blown.Value = false end
+if obj:FindFirstChild("Celsius") then obj.Celsius.Value = 85 end
+if obj.Parent and obj.Parent:FindFirstChild("Temp") then
+obj.Parent.Temp.Text = "85°c"
+obj.Parent.Temp.TextColor3 = Color3.fromRGB(255, 255, 255)
+end
+obj.Disabled = true
+elseif obj.Name == "IsOn" and obj:IsA("BoolValue") then
+obj.Value = true
+end
+end
+end
+LocalPlayer:WaitForChild("PlayerGui").DescendantAdded:Connect(function(desc)
+if desc.Name == "EngineOverheat" and desc:IsA("LocalScript") then
+task.wait(0.05)
+matarEngineOverheat(LocalPlayer.PlayerGui)
+end
+end)
+local function aplicarGripNasRodas(moto)
+if not moto then return end
+local fSec = moto:FindFirstChild("FrontSection")
+local rSec = moto:FindFirstChild("RearSection")
+local rodas = {}
+if fSec and fSec:FindFirstChild("Wheel") then table.insert(rodas, fSec.Wheel) end
+if rSec and rSec:FindFirstChild("Wheel") then table.insert(rodas, rSec.Wheel) end
+for _, roda in ipairs(rodas) do
+if roda:IsA("BasePart") then
+roda.CustomPhysicalProperties = PhysicalProperties.new(1.5, 5.0, 0.0, 100.0, 100.0)
+end
+for _, sub in ipairs(roda:GetDescendants()) do
+if sub:IsA("BasePart") then
+sub.CustomPhysicalProperties = PhysicalProperties.new(1.5, 5.0, 0.0, 100.0, 100.0)
+end
+end
+end
+end
+local function tunarMotoCompleta(moto)
+if not moto then return false end
+local tunerModule = moto:FindFirstChild("Tuner")
+if tunerModule and tunerModule:IsA("ModuleScript") then
+local cfg = require(tunerModule)
+cfg.Engine = true
+cfg.Horsepower = 480
+cfg.Redline = 12500
+cfg.PeakRPM = 11000
+cfg.MH_PeakRPM = 11000
+cfg.MT_PeakRPM = 12000
+cfg.RevAccel = 1200
+cfg.RevBounce = 450
+cfg.NeutralRev = true
+cfg.Turbochargers = 2
+cfg.T_Boost = 18
+cfg.T_Efficiency = 10
+cfg.Superchargers = 1
+cfg.S_Boost = 14
+cfg.S_Efficiency = 10
+cfg.Flywheel = 150
+cfg.QuickShifter = true
+cfg.QuickShiftTime = 0.05
+cfg.ShiftUpTime = 0.04
+cfg.ShiftDnTime = 0.04
+cfg.RPMEngage = 3000
+cfg.ClutchEngage = 75
+cfg.TransModes = { "Auto", "DCT" }
+cfg.AutoShiftMode = "RPM"
+cfg.AutoShiftType = "DCT"
+cfg.AutoUpThresh = 300
+cfg.AutoDownThresh = 2000
+cfg.Clutch = false
+cfg.FinalDrive = 2.65
+cfg.Ratios = { 0, 3.40, 2.45, 1.85, 1.45, 1.15, 0.92 }
+cfg.Limiter = false
+cfg.SpeedLimit = 999
+cfg.Drag = 0.15
+cfg.FTireFriction = 5.0
+cfg.RTireFriction = 5.0
+cfg.FTireCompound = 3
+cfg.RTireCompound = 3
+cfg.CGHeight = 0.30
+cfg.WeightDistribution = 50
+cfg.FGyroDamp = 280
+cfg.RGyroDamp = 280
+cfg.SteerAngle = 16
+cfg.LeanProgressiveness = 22
+cfg.TCS = true
+cfg.TCSThreshold = 4
+cfg.TCSGradient = 8
+cfg.TCSLimit = 10
+cfg.FBrakeForce = 700
+cfg.RBrakeForce = 600
+cfg.PBrakeForce = 900
+cfg.LinkedBrakes = true
+cfg.BrakesRatio = 55
+cfg.ABS = true
+cfg.ABSThreshold = 10
+aplicarGripNasRodas(moto)
+matarEngineOverheat(moto)
+return true
+end
+return false
+end
+TabOficina:CreateButton({
+name = "Tunar Moto (Velocidade + Grip + Temp 85°C)",
+description = "Aplica motor 480HP, freios ABS, grip nas rodas e trava temperatura em 85°C.",
+callback = function()
+local spawned = Workspace:FindFirstChild("SpawnedVehicles")
+local count = 0
+if spawned then
+for _, moto in ipairs(spawned:GetChildren()) do
+if tunarMotoCompleta(moto) then
+count += 1
+end
+end
+end
+matarEngineOverheat(LocalPlayer:FindFirstChild("PlayerGui"))
+Window:Notify({
+title = "Oficina • Tunagem",
+content = count > 0 and ("Tunagem aplicada em " .. count .. " moto(s)! Desça e suba na moto.") or "Nenhuma moto encontrada em SpawnedVehicles.",
+duration = 3
+})
+end
+})
+-- ==========================================
+-- CONTROLE DE GRAU (OPÇÕES 2 E 3)
+-- ==========================================
+TabOficina:CreateSection({ name = "Controle de Grau (Wheelie)" })
+local modoGrau = "Normal" -- "Normal", "Travado", "AntiGrau"
+local grauTravadoAtivo = false
+local botaoGrauGui = nil
+local function getMotoAtual()
+local char = LocalPlayer.Character
+local hum = char and char:FindFirstChildOfClass("Humanoid")
+local seat = hum and hum.SeatPart
+if seat and seat.Parent and seat.Parent:FindFirstChild("Body") then
+return seat.Parent
+end
+return nil
+end
+local function atualizarBotaoGrauFlutuante(visivel)
+local guiParent = pcall(function() return CoreGui.Name end) and CoreGui or LocalPlayer:WaitForChild("PlayerGui")
+local antigo = guiParent:FindFirstChild("BotaoGrauTravadoMobile")
+if antigo then antigo:Destroy() end
+botaoGrauGui = nil
+if not visivel then return end
+local sg = Instance.new("ScreenGui")
+sg.Name = "BotaoGrauTravadoMobile"
+sg.ResetOnSpawn = false
+sg.Parent = guiParent
+botaoGrauGui = sg
+local btn = Instance.new("TextButton")
+btn.Size = UDim2.new(0, 115, 0, 44)
+btn.Position = UDim2.new(0.80, 0, 0.35, 0)
+btn.BackgroundColor3 = grauTravadoAtivo and Color3.fromRGB(40, 190, 80) or Color3.fromRGB(220, 45, 45)
+btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+btn.Font = Enum.Font.GothamBold
+btn.TextSize = 14
+btn.Text = grauTravadoAtivo and "GRAU: ON" or "GRAU: OFF"
+btn.Active = true
+btn.Draggable = true
+btn.Parent = sg
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(0, 10)
+corner.Parent = btn
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(255, 255, 255)
+stroke.Thickness = 1.5
+stroke.Parent = btn
+btn.MouseButton1Click:Connect(function()
+grauTravadoAtivo = not grauTravadoAtivo
+btn.BackgroundColor3 = grauTravadoAtivo and Color3.fromRGB(40, 190, 80) or Color3.fromRGB(220, 45, 45)
+btn.Text = grauTravadoAtivo and "GRAU: ON" or "GRAU: OFF"
+end)
+end
+-- Opção 2: Grau Automático / Botão Travado
+local toggleGrauTravado, toggleAntiGrau
+toggleGrauTravado = TabOficina:CreateToggle({
+name = "Grau Automático / Botão Travado",
+description = "Cria um botão na tela que trava a moto no grau perfeito automaticamente.",
+value = false,
+callback = function(state)
+if state then
+modoGrau = "Travado"
+grauTravadoAtivo = true
+if toggleAntiGrau and toggleAntiGrau.value then
+toggleAntiGrau:Set(false, true)
+end
+atualizarBotaoGrauFlutuante(true)
+else
+grauTravadoAtivo = false
+if modoGrau == "Travado" then modoGrau = "Normal" end
+atualizarBotaoGrauFlutuante(false)
+end
+end
+})
+-- Opção 3: Zero Empinada (Anti-Grau)
+toggleAntiGrau = TabOficina:CreateToggle({
+name = "Zero Empinada (Anti-Grau)",
+description = "Desativa o Wheelie e mantém a frente colada no chão na arrancada.",
+value = false,
+callback = function(state)
+if state then
+modoGrau = "AntiGrau"
+grauTravadoAtivo = false
+atualizarBotaoGrauFlutuante(false)
+if toggleGrauTravado and toggleGrauTravado.value then
+toggleGrauTravado:Set(false, true)
+end
+else
+if modoGrau == "AntiGrau" then modoGrau = "Normal" end
+end
+end
+})
+-- Loop físico de Grau (Opções 2 e 3 baseadas no Body.Weight.wheelie)
+RunService.Heartbeat:Connect(function()
+local moto = getMotoAtual()
+if not moto then return end
+local body = moto:FindFirstChild("Body")
+local weight = body and body:FindFirstChild("Weight")
+if not weight then return end
+local gyro = weight:FindFirstChild("wheelie")
+if not gyro then
+gyro = Instance.new("BodyGyro")
+gyro.Name = "wheelie"
+gyro.Parent = weight
+end
+if modoGrau == "Travado" and grauTravadoAtivo then
+-- Trava a moto em ~38 graus de inclinação com força firme
+gyro.D = 450
+gyro.P = 4500
+gyro.MaxTorque = Vector3.new(45000, 0, 45000)
+local lookFlat = Vector3.new(weight.CFrame.LookVector.X, 0, weight.CFrame.LookVector.Z)
+if lookFlat.Magnitude > 0.01 then
+gyro.CFrame = CFrame.new(weight.Position, weight.Position + lookFlat.Unit) * CFrame.Angles(math.rad(38), 0, 0)
+end
+elseif modoGrau == "AntiGrau" then
+-- Mantém a moto nivelada (0 graus) para não empinar na arrancada
+gyro.D = 500
+gyro.P = 5000
+gyro.MaxTorque = Vector3.new(50000, 0, 50000)
+local lookFlat = Vector3.new(weight.CFrame.LookVector.X, 0, weight.CFrame.LookVector.Z)
+if lookFlat.Magnitude > 0.01 then
+gyro.CFrame = CFrame.new(weight.Position, weight.Position + lookFlat.Unit) * CFrame.Angles(0, 0, 0)
+end
+end
+end)
+-- Mantém temperatura travada em 85°C em segundo plano
+task.spawn(function()
+while task.wait(0.5) do
+matarEngineOverheat(LocalPlayer:FindFirstChild("PlayerGui"))
+end
+end)
+-- ==========================================
+-- 5. CATEGORIA: MERCADO
+-- ==========================================
+TabMercado:CreateSection({ name = "Mercado Negro (Teleporta, Compra e Volta)" })
+TabMercado:CreateButton({
+name = "Comprar Lockpick (R$ 800)",
+description = "Verifica saldo, teleporta no Mercado Negro, compra Lockpick e volta.",
+callback = function()
+comprarNoMercado("Lockpick", 800)
+end
+})
+TabMercado:CreateButton({
+name = "Comprar Bomba (R$ 3.500)",
+description = "Verifica saldo, teleporta no Mercado Negro, compra Bomba e volta.",
+callback = function()
+comprarNoMercado("Bomba", 3500)
+end
+})
